@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "igor.weather",
+  "name": "Skycast",
+  "version": "1.0.0",
+  "author": "Igor Pavlovic",
+  "description": "Weather pill with a detailed forecast panel: hourly, 10-day, UV, wind, air quality",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Skycast",
+    "description": "Weather pill with a detailed forecast panel: hourly, 10-day, UV, wind, air quality",
+    "category": "Info",
+    "allowMultiple": false,
+    "settingsForm": "weatherSettings"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.weather"
+  },
+  "homepage": "https://github.com/izpavlovich/omarchy-skycast"
+}
