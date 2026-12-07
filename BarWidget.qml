@@ -4,7 +4,7 @@ import qs.Ui
 
 BarWidget {
   id: root
-  moduleName: "igor.weather"
+  moduleName: "igor.skycast"
 
   function injectPanel() {
     var target = panelLoader.item

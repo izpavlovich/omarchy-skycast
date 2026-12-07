@@ -8,8 +8,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "igor.weather"
-  ipcTarget: "igor.weather"
+  moduleName: "igor.skycast"
+  ipcTarget: "igor.skycast"
   manageIpc: false
 
   property var anchorItem: null
