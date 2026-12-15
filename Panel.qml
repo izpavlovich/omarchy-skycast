@@ -154,7 +154,13 @@ Panel {
   readonly property var forecastDays: buildForecastDays()
   readonly property string reportCountry: areaInfo && areaInfo.country && areaInfo.country[0] ? areaInfo.country[0].value : ""
 
-  readonly property bool useImperial: Model.shouldUseImperial(setting("unit", ""), Qt.locale().name, reportCountry)
+  // Set by the °F/°C switch so the panel flips at once, before the saved setting comes back.
+  property string unitOverride: ""
+  readonly property bool useImperial: Model.shouldUseImperial(unitOverride || setting("unit", "metric"), Qt.locale().name, reportCountry)
+  function setUnit(unit) {
+    unitOverride = unit
+    if (root.bar) root.bar.run("omarchy bar set igor.skycast unit " + (unit === "imperial" ? "imperial" : "metric"))
+  }
 
   // Auto-refresh interval in minutes; clamped to a sane minimum.
   readonly property int refreshMinutes: Math.max(1, parseInt(setting("refreshMinutes", 15), 10) || 15)
@@ -847,6 +853,39 @@ Panel {
               radius: Style.cornerRadius
               color: root.cardColor
 
+              // Quick °C / °F switch
+              Row {
+                id: unitSwitch
+                x: Style.space(10)
+                y: Style.space(10)
+                z: 1
+                spacing: 0
+                Repeater {
+                  model: [{ unit: "metric", text: "°C" }, { unit: "imperial", text: "°F" }]
+                  Rectangle {
+                    required property var modelData
+                    readonly property bool selected: (modelData.unit === "imperial") === root.useImperial
+                    width: unitText.implicitWidth + Style.space(12)
+                    height: unitText.implicitHeight + Style.space(4)
+                    radius: Math.min(4, Style.cornerRadius)
+                    color: selected ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14)
+                         : unitHover.hovered ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.07) : "transparent"
+                    Text {
+                      id: unitText
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: modelData.text
+                      color: parent.selected ? root.fg : root.dim
+                      font.family: root.ff
+                      font.pixelSize: Style.font.caption
+                      font.bold: parent.selected
+                    }
+                    HoverHandler { id: unitHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: if (!parent.selected) root.setUnit(modelData.unit) }
+                  }
+                }
+              }
+
               Column {
                 id: heroCol
                 width: squaresRow.visible ? root.heroWidth : parent.width
@@ -966,14 +1005,31 @@ Panel {
                       font.pixelSize: 60
                       font.weight: Font.Light
                     }
-                    Text {
-                      textFormat: Text.PlainText
-                      text: root.current ? root.tempUnit : ""
-                      color: root.fg
-                      font.family: root.ff
-                      font.pixelSize: Style.font.display
-                      anchors.top: tempBig.top
-                      anchors.topMargin: Style.space(10)
+                    // Unit on top, the same temperature in the other unit below it.
+                    Item {
+                      width: Math.max(unitLabel.implicitWidth, altTemp.implicitWidth)
+                      height: tempBig.height
+                      Text {
+                        id: unitLabel
+                        textFormat: Text.PlainText
+                        text: root.current ? root.tempUnit : ""
+                        color: root.fg
+                        font.family: root.ff
+                        font.pixelSize: Style.font.display
+                        y: Style.space(10)
+                      }
+                      Text {
+                        id: altTemp
+                        textFormat: Text.PlainText
+                        text: root.current
+                          ? root.displayNumber(root.useImperial ? root.current.temp_C : root.current.temp_F) + (root.useImperial ? "°C" : "°F")
+                          : ""
+                        color: root.dim
+                        font.family: root.ff
+                        font.pixelSize: Style.font.bodySmall
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Style.space(12)
+                      }
                     }
                   }
                 }
