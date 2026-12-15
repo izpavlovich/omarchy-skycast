@@ -222,12 +222,12 @@ function isoMinute(v) {
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) ? s.slice(0, 16) : ""
 }
 
-// Next 24 hours (open-meteo forecast_hours=24 starts at the current hour).
+// Next 72 hours (open-meteo forecast_hours=72 starts at the current hour).
 function hourlyItems(report) {
   var h = report && report.hourly ? report.hourly : null
   if (!h || !h.time) return []
   var out = []
-  for (var i = 0; i < h.time.length && out.length < 24; ++i) {
+  for (var i = 0; i < h.time.length && out.length < 72; ++i) {
     var t = isoMinute(h.time[i])
     var temp = num(arr(h.temperature_2m, i))
     if (!t || temp === null) continue

@@ -195,11 +195,41 @@ Panel {
   }
   readonly property string conditionLabel: current ? tr(Model.conditionText(current.openMeteoWeatherCode)) : ""
   readonly property var tiles: buildTiles()
+  readonly property var squares: buildSquares()
 
   readonly property color fg: root.bar ? root.bar.foreground : "#ffffff"
   readonly property string ff: root.bar ? root.bar.fontFamily : Style.fontFamily
   readonly property color dim: Qt.darker(fg, 1.5)
   readonly property color cardColor: Qt.rgba(fg.r, fg.g, fg.b, 0.06)
+  readonly property real heroWidth: Style.space(320)
+  // Sunrise/sunset moments (ms since epoch) for the hourly timeline.
+  readonly property var sunEvents: {
+    var list = []
+    for (var i = 0; i < daily.length; i++) {
+      var d = daily[i]
+      if (d.sunrise) list.push({ t: new Date(d.sunrise).getTime(), rise: true, label: hhmm(d.sunrise) })
+      if (d.sunset) list.push({ t: new Date(d.sunset).getTime(), rise: false, label: hhmm(d.sunset) })
+    }
+    list.sort(function(a, b) { return a.t - b.t })
+    return list
+  }
+  // Night at a moment: after a sunset, or before the first sunrise we know of.
+  function isNightAt(t) {
+    var last = null
+    for (var i = 0; i < sunEvents.length; i++) {
+      if (sunEvents[i].t <= t) last = sunEvents[i]
+      else if (last === null) return sunEvents[i].rise
+    }
+    return last ? !last.rise : false
+  }
+  readonly property var statTiles: tiles.filter(function(t) { return t.showMeter !== true })
+  readonly property var aqiTile: {
+    for (var i = 0; i < tiles.length; i++) if (tiles[i].showMeter === true) return tiles[i]
+    return null
+  }
+  readonly property real aqiValue: airQuality ? (useImperial ? airQuality.us : airQuality.eu) : NaN
+  readonly property real mapLat: hasCoordinates ? parseFloat(String(locationState.latitude)) : (areaInfo ? parseFloat(String(areaInfo.latitude || "")) : NaN)
+  readonly property real mapLon: hasCoordinates ? parseFloat(String(locationState.longitude)) : (areaInfo ? parseFloat(String(areaInfo.longitude || "")) : NaN)
   readonly property color rainColor: "#6cb8ff"
 
   function glyph(cp) { return String.fromCodePoint(cp) }
@@ -246,6 +276,60 @@ Panel {
     return fg
   }
 
+  // The four big squares beside the current temperature.
+  function buildSquares() {
+    var c = current
+    if (!c || c.tempValueC === undefined) return []
+    var list = []
+    var aqiStops = ["#3bb54a", "#f7d038", "#f78c38", "#e5484d", "#9b5de5"]
+
+    if (airQuality) {
+      var us = useImperial
+      var v = us ? airQuality.us : airQuality.eu
+      if (v !== null && v !== undefined)
+        list.push({ icon: glyph(0xF032A), title: tr("AIR QUALITY"),
+          big: Commons.I18n.formatNumber(Math.round(v)), word: tr(Model.aqiLabel(v, us)),
+          meter: Math.min(1, v / (us ? 300 : 100)), stops: aqiStops,
+          sub: us ? tr("US AQI") : tr("European AQI") })
+    }
+
+    if (c.windKmh !== null) {
+      var windSub = []
+      if (c.gustKmh !== null) windSub.push(tr("Gusts %1").arg(speed(c.gustKmh)))
+      if (c.windDir !== null) windSub.push(tr("from %1").arg(Model.cardinal(c.windDir)))
+      list.push({ icon: glyph(0xF059D), title: tr("WIND"),
+        big: Commons.I18n.formatNumber(Math.round(useImperial ? c.windKmh * 0.621371 : c.windKmh)),
+        word: useImperial ? "mph" : "km/h",
+        arrow: c.windDir !== null ? c.windDir : -1,
+        meter: Math.min(1, c.windKmh / 60), stops: ["#6cb8ff", "#3bb54a", "#f7d038", "#e5484d"],
+        sub: windSub.join(" · ") })
+    }
+
+    if (today && today.precipMm !== null) {
+      var pSub
+      if (tomorrow && tomorrow.precipMm !== null && tomorrow.precipMm > 0)
+        pSub = tr("%1 tomorrow").arg(precip(tomorrow.precipMm))
+          + (tomorrow.pop !== null ? " (" + Commons.I18n.formatNumber(Math.round(tomorrow.pop)) + "%)" : "")
+      else
+        pSub = tr("None expected tomorrow")
+      var mm = today.precipMm
+      list.push({ icon: glyph(0xF0597), title: tr("PRECIPITATION"),
+        big: useImperial ? Commons.I18n.formatNumber(mm / 25.4, 2) : Commons.I18n.formatNumber(mm, mm < 10 && mm > 0 ? 1 : 0),
+        word: (useImperial ? "in" : "mm") + " " + tr("today"),
+        meter: today.pop !== null ? Math.min(1, today.pop / 100) : undefined,
+        stops: ["#2a3a55", "#6cb8ff"],
+        sub: pSub })
+    }
+
+    if (c.humidityValue !== null) {
+      list.push({ icon: glyph(0xF058E), title: tr("HUMIDITY"),
+        big: Commons.I18n.formatNumber(Math.round(c.humidityValue)), word: "%",
+        meter: Math.min(1, c.humidityValue / 100), stops: ["#f7d038", "#3bb54a", "#6cb8ff"],
+        sub: c.dewPointC !== null ? tr("Dew point %1").arg(tc(c.dewPointC)) : "" })
+    }
+    return list
+  }
+
   function buildTiles() {
     var c = current
     if (!c || c.tempValueC === undefined) return []
@@ -256,7 +340,7 @@ Panel {
       var us = useImperial
       var v = us ? airQuality.us : airQuality.eu
       if (v !== null && v !== undefined) {
-        list.push({ wide: true, icon: glyph(0xF032A), title: tr("AIR QUALITY"),
+        list.push({ showMeter: true, icon: glyph(0xF032A), title: tr("AIR QUALITY"),
           value: Commons.I18n.formatNumber(Math.round(v)) + " – " + tr(Model.aqiLabel(v, us)),
           sub: us ? tr("US AQI") : tr("European AQI"),
           meter: Math.min(1, v / (us ? 300 : 100)) })
@@ -270,20 +354,6 @@ Panel {
       list.push({ icon: glyph(0xF0599), title: tr("UV INDEX"),
         value: Commons.I18n.formatNumber(Math.round(c.uv)) + "  " + tr(Model.uvLabel(c.uv)),
         sub: uvSub, meter: Math.min(1, c.uv / 11) })
-    }
-
-    if (today && today.sunrise && today.sunset) {
-      var sunTitle, sunValue, sunSub
-      if (now < today.sunrise) {
-        sunTitle = tr("SUNRISE"); sunValue = hhmm(today.sunrise); sunSub = tr("Sunset: %1").arg(hhmm(today.sunset))
-      } else if (now < today.sunset) {
-        sunTitle = tr("SUNSET"); sunValue = hhmm(today.sunset); sunSub = tr("Sunrise: %1").arg(hhmm(today.sunrise))
-      } else {
-        sunTitle = tr("SUNRISE")
-        sunValue = tomorrow && tomorrow.sunrise ? hhmm(tomorrow.sunrise) : hhmm(today.sunrise)
-        sunSub = tr("Sunset: %1").arg(tomorrow && tomorrow.sunset ? hhmm(tomorrow.sunset) : hhmm(today.sunset))
-      }
-      list.push({ icon: glyph(0xF059A), title: sunTitle, value: sunValue, sub: sunSub })
     }
 
     if (c.windKmh !== null) {
@@ -303,14 +373,6 @@ Panel {
         pSub = tr("None expected tomorrow")
       list.push({ icon: glyph(0xF0597), title: tr("PRECIPITATION"),
         value: tr("%1 today").arg(precip(today.precipMm)), sub: pSub })
-    }
-
-    if (c.feelsValueC !== null && c.tempValueC !== null) {
-      var diff = c.feelsValueC - c.tempValueC
-      var fSub = Math.abs(diff) < 1.5 ? tr("Similar to the actual temperature.")
-        : diff < 0 ? ((c.windKmh || 0) >= 10 ? tr("Wind is making it feel colder.") : tr("Feels colder than it is."))
-        : tr("Humidity is making it feel warmer.")
-      list.push({ icon: glyph(0xF050F), title: tr("FEELS LIKE"), value: tc(c.feelsValueC), sub: fSub })
     }
 
     if (c.humidityValue !== null) {
@@ -383,7 +445,7 @@ Panel {
       + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code,is_day,pressure_msl,visibility,dew_point_2m,uv_index,precipitation"
       + "&hourly=temperature_2m,weather_code,precipitation_probability,is_day,pressure_msl"
       + "&forecast_days=10"
-      + "&forecast_hours=24"
+      + "&forecast_hours=72"
       + "&timezone=auto"
     dailyForecastProc.command = ["curl", "-fsS", "--max-time", "6", "--max-filesize", "200000", url]
     dailyForecastProc.running = true
@@ -739,7 +801,7 @@ Panel {
     open: root.opened
     centerOnBar: false
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(500))
+    contentWidth: panel.fittedContentWidth(Style.space(1180))
     contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
     content: PanelKeyCatcher {
@@ -772,168 +834,536 @@ Panel {
           width: weatherScroll.width
           spacing: Style.space(10)
 
-          // ================= Hero =================
           Column {
+            id: topRow
             width: parent.width
-            spacing: Style.space(2)
-            topPadding: Style.space(4)
+            spacing: Style.space(10)
 
-            // Location (click to edit)
-            Row {
-              anchors.horizontalCenter: parent.horizontalCenter
-              visible: !root.editingLocation && root.reportLocation !== ""
-              spacing: Style.space(6)
-              TapHandler { onTapped: root.startEditingLocation() }
-              HoverHandler { cursorShape: Qt.PointingHandCursor }
-              Text {
-                textFormat: Text.PlainText
-                text: ""
-                color: root.dim
-                font.family: root.ff
-                font.pixelSize: Style.font.body
-                anchors.verticalCenter: parent.verticalCenter
-              }
-              Text {
-                textFormat: Text.PlainText
-                text: (root.reportLocation || "").toUpperCase()
-                color: root.dim
-                font.family: root.ff
-                font.pixelSize: Style.font.body
-                font.letterSpacing: 1
-                anchors.verticalCenter: parent.verticalCenter
-              }
-            }
+            // ================= Hero =================
+            Rectangle {
+              id: heroCard
+              width: parent.width
+              height: heroCol.implicitHeight + Style.space(20)
+              radius: Style.cornerRadius
+              color: root.cardColor
 
-            Row {
-              anchors.horizontalCenter: parent.horizontalCenter
-              visible: root.editingLocation
-              spacing: Style.space(6)
-
-              TextField {
-                id: locationField
-                width: Style.space(220)
-                enabled: !root.savingLocation
-                placeholderText: Commons.I18n.t("weather.searchCity")
-                foreground: root.fg
-                font.family: root.ff
-                onTextChanged: if (root.editingLocation && !root.savingLocation) geocodeDebounce.restart()
-                Keys.onPressed: function(event) {
-                  if (event.key === Qt.Key_Escape) {
-                    root.cancelEditingLocation(); event.accepted = true
-                  } else if (event.key === Qt.Key_Down) {
-                    if (root.suggestionIndex < root.locationSuggestions.length - 1) root.suggestionIndex++
-                    event.accepted = true
-                  } else if (event.key === Qt.Key_Up) {
-                    if (root.suggestionIndex > 0) root.suggestionIndex--
-                    event.accepted = true
-                  } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    root.commitLocation(); event.accepted = true
-                  }
-                }
-              }
-
-              Rectangle {
-                width: Style.space(18)
-                height: Style.space(18)
-                anchors.verticalCenter: parent.verticalCenter
-                radius: Math.min(4, Style.cornerRadius)
-                color: !root.savingLocation && clearLocationArea.containsMouse ? Style.hoverFillFor(root.fg, Commons.Color.accent) : "transparent"
-                Text {
-                  textFormat: Text.PlainText
-                  anchors.centerIn: parent
-                  text: root.savingLocation ? "󰦖" : "✕"
-                  font.family: root.ff
-                  color: root.dim
-                  font.pixelSize: Style.font.bodySmall
-                  RotationAnimator on rotation {
-                    running: root.savingLocation && !Style.reduceMotion
-                    from: 0; to: 360
-                    duration: Style.duration(800)
-                    loops: Animation.Infinite
-                  }
-                }
-                MouseArea {
-                  id: clearLocationArea
-                  anchors.fill: parent
-                  enabled: !root.savingLocation
-                  hoverEnabled: true
-                  cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                  onClicked: root.clearLocation()
-                }
-              }
-            }
-
-            // Icon + big temperature
-            Row {
-              anchors.horizontalCenter: parent.horizontalCenter
-              spacing: Style.space(14)
-              LayoutMirroring.enabled: false
-
-              Text {
-                textFormat: Text.PlainText
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: 4
-                text: root.label || "—"
-                color: root.current ? root.iconColor(root.current.openMeteoWeatherCode, root.current.isDay) : root.fg
-                font.family: root.ff
-                font.pixelSize: 56
-              }
-              Row {
-                anchors.verticalCenter: parent.verticalCenter
+              Column {
+                id: heroCol
+                width: squaresRow.visible ? root.heroWidth : parent.width
+                y: Math.round((parent.height - implicitHeight) / 2)
                 spacing: Style.space(2)
-                Text {
-                  id: tempBig
-                  textFormat: Text.PlainText
-                  text: root.reportTempNum || "—"
-                  color: root.fg
-                  font.family: root.ff
-                  font.pixelSize: 60
-                  font.weight: Font.Light
+                topPadding: Style.space(4)
+
+                // Location (click to edit)
+                Row {
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  visible: !root.editingLocation && root.reportLocation !== ""
+                  spacing: Style.space(6)
+                  TapHandler { onTapped: root.startEditingLocation() }
+                  HoverHandler { cursorShape: Qt.PointingHandCursor }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: ""
+                    color: root.dim
+                    font.family: root.ff
+                    font.pixelSize: Style.font.body
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: (root.reportLocation || "").toUpperCase()
+                    color: root.dim
+                    font.family: root.ff
+                    font.pixelSize: Style.font.body
+                    font.letterSpacing: 1
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
                 }
+
+                Row {
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  visible: root.editingLocation
+                  spacing: Style.space(6)
+
+                  TextField {
+                    id: locationField
+                    width: Style.space(220)
+                    enabled: !root.savingLocation
+                    placeholderText: Commons.I18n.t("weather.searchCity")
+                    foreground: root.fg
+                    font.family: root.ff
+                    onTextChanged: if (root.editingLocation && !root.savingLocation) geocodeDebounce.restart()
+                    Keys.onPressed: function(event) {
+                      if (event.key === Qt.Key_Escape) {
+                        root.cancelEditingLocation(); event.accepted = true
+                      } else if (event.key === Qt.Key_Down) {
+                        if (root.suggestionIndex < root.locationSuggestions.length - 1) root.suggestionIndex++
+                        event.accepted = true
+                      } else if (event.key === Qt.Key_Up) {
+                        if (root.suggestionIndex > 0) root.suggestionIndex--
+                        event.accepted = true
+                      } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        root.commitLocation(); event.accepted = true
+                      }
+                    }
+                  }
+
+                  Rectangle {
+                    width: Style.space(18)
+                    height: Style.space(18)
+                    anchors.verticalCenter: parent.verticalCenter
+                    radius: Math.min(4, Style.cornerRadius)
+                    color: !root.savingLocation && clearLocationArea.containsMouse ? Style.hoverFillFor(root.fg, Commons.Color.accent) : "transparent"
+                    Text {
+                      textFormat: Text.PlainText
+                      anchors.centerIn: parent
+                      text: root.savingLocation ? "󰦖" : "✕"
+                      font.family: root.ff
+                      color: root.dim
+                      font.pixelSize: Style.font.bodySmall
+                      RotationAnimator on rotation {
+                        running: root.savingLocation && !Style.reduceMotion
+                        from: 0; to: 360
+                        duration: Style.duration(800)
+                        loops: Animation.Infinite
+                      }
+                    }
+                    MouseArea {
+                      id: clearLocationArea
+                      anchors.fill: parent
+                      enabled: !root.savingLocation
+                      hoverEnabled: true
+                      cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                      onClicked: root.clearLocation()
+                    }
+                  }
+                }
+
+                // Icon + big temperature
+                Row {
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  spacing: Style.space(14)
+                  LayoutMirroring.enabled: false
+
+                  Text {
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: 4
+                    text: root.label || "—"
+                    color: root.current ? root.iconColor(root.current.openMeteoWeatherCode, root.current.isDay) : root.fg
+                    font.family: root.ff
+                    font.pixelSize: 56
+                  }
+                  Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(2)
+                    Text {
+                      id: tempBig
+                      textFormat: Text.PlainText
+                      text: root.reportTempNum || "—"
+                      color: root.fg
+                      font.family: root.ff
+                      font.pixelSize: 60
+                      font.weight: Font.Light
+                    }
+                    Text {
+                      textFormat: Text.PlainText
+                      text: root.current ? root.tempUnit : ""
+                      color: root.fg
+                      font.family: root.ff
+                      font.pixelSize: Style.font.display
+                      anchors.top: tempBig.top
+                      anchors.topMargin: Style.space(10)
+                    }
+                  }
+                }
+
                 Text {
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  visible: text !== ""
                   textFormat: Text.PlainText
-                  text: root.current ? root.tempUnit : ""
+                  text: root.conditionLabel
                   color: root.fg
                   font.family: root.ff
-                  font.pixelSize: Style.font.display
-                  anchors.top: tempBig.top
-                  anchors.topMargin: Style.space(10)
+                  font.pixelSize: Style.font.heading
+                }
+
+                Text {
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  visible: !!root.today
+                  textFormat: Text.PlainText
+                  text: root.today
+                    ? root.tr("H:%1  L:%2").arg(root.tc(root.today.maxC)).arg(root.tc(root.today.minC))
+                      + (root.reportFeels ? "   ·   " + root.tr("Feels like %1").arg(root.reportFeels) : "")
+                    : ""
+                  color: root.dim
+                  font.family: root.ff
+                  font.pixelSize: Style.font.subtitle
+                }
+
+                // Fallback stats when only wttr.in data is available
+                Text {
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  visible: !root.today && !!root.current
+                  textFormat: Text.PlainText
+                  text: root.current ? root.tr("Feels %1 · Wind %2 · Humidity %3").arg(root.reportFeels).arg(root.reportWind).arg(root.reportHumidity) : ""
+                  color: root.dim
+                  font.family: root.ff
+                  font.pixelSize: Style.font.subtitle
+                }
+              }
+
+              // Current conditions at a glance (was the detail tiles)
+              Rectangle {
+                visible: squaresRow.visible
+                x: root.heroWidth
+                y: Style.space(14)
+                width: Style.spacing.hairline
+                height: parent.height - Style.space(28)
+                color: root.fg
+                opacity: 0.12
+              }
+
+              // Four big squares: air quality, wind, precipitation, humidity.
+              Row {
+                id: squaresRow
+                visible: root.squares.length > 0
+                x: root.heroWidth + Style.space(20)
+                y: Style.space(10)
+                width: parent.width - x - Style.space(10)
+                height: parent.height - Style.space(20)
+                spacing: Style.space(10)
+
+                Repeater {
+                  model: root.squares
+
+                  Rectangle {
+                    required property var modelData
+                    width: Math.floor((squaresRow.width - 3 * squaresRow.spacing) / 4)
+                    height: squaresRow.height
+                    radius: Style.cornerRadius
+                    color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.05)
+
+                    Column {
+                      x: Style.space(12)
+                      width: parent.width - Style.space(24)
+                      anchors.verticalCenter: parent.verticalCenter
+                      spacing: Style.space(6)
+
+                      Row {
+                        spacing: Style.space(6)
+                        Text {
+                          textFormat: Text.PlainText
+                          text: modelData.icon
+                          color: root.dim
+                          font.family: root.ff
+                          font.pixelSize: Style.font.bodySmall
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                          textFormat: Text.PlainText
+                          text: modelData.title
+                          color: root.dim
+                          font.family: root.ff
+                          font.pixelSize: Style.font.caption
+                          font.letterSpacing: 1
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                      }
+                      Row {
+                        spacing: Style.space(8)
+                        Text {
+                          id: bigNum
+                          textFormat: Text.PlainText
+                          text: modelData.big
+                          color: root.fg
+                          font.family: root.ff
+                          font.pixelSize: Style.font.display * 1.4
+                          font.bold: true
+                        }
+                        Text {
+                          textFormat: Text.PlainText
+                          text: modelData.word || ""
+                          color: root.fg
+                          font.family: root.ff
+                          font.pixelSize: Style.font.subtitle
+                          font.bold: true
+                          anchors.baseline: bigNum.baseline
+                        }
+                        // Wind direction: points where the wind blows to
+                        Text {
+                          visible: modelData.arrow !== undefined && modelData.arrow >= 0
+                          textFormat: Text.PlainText
+                          text: "↓"
+                          rotation: visible ? modelData.arrow : 0
+                          color: root.fg
+                          font.family: root.ff
+                          font.pixelSize: Style.font.heading
+                          font.bold: true
+                          anchors.verticalCenter: bigNum.verticalCenter
+                        }
+                      }
+                      Item {
+                        visible: modelData.meter !== undefined
+                        width: parent.width
+                        height: Style.space(9)
+                        Rectangle {
+                          anchors.verticalCenter: parent.verticalCenter
+                          width: parent.width
+                          height: Style.space(4)
+                          radius: height / 2
+                          gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            stops: {
+                              var out = []
+                              var c = modelData.stops || []
+                              for (var i = 0; i < c.length; i++)
+                                out.push(Qt.createQmlObject("import QtQuick; GradientStop {}", this))
+                              for (var j = 0; j < out.length; j++) {
+                                out[j].position = c.length > 1 ? j / (c.length - 1) : 0
+                                out[j].color = c[j]
+                              }
+                              return out
+                            }
+                          }
+                        }
+                        Rectangle {
+                          width: Style.space(9)
+                          height: width
+                          radius: width / 2
+                          anchors.verticalCenter: parent.verticalCenter
+                          x: modelData.meter !== undefined ? Math.max(0, Math.min(parent.width - width, modelData.meter * parent.width - width / 2)) : 0
+                          color: "#ffffff"
+                          border.width: 2
+                          border.color: Qt.rgba(0, 0, 0, 0.45)
+                        }
+                      }
+                      Text {
+                        width: parent.width
+                        visible: text !== ""
+                        textFormat: Text.PlainText
+                        text: modelData.sub || ""
+                        color: root.dim
+                        font.family: root.ff
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                      }
+                    }
+                  }
                 }
               }
             }
 
-            Text {
-              anchors.horizontalCenter: parent.horizontalCenter
-              visible: text !== ""
-              textFormat: Text.PlainText
-              text: root.conditionLabel
-              color: root.fg
-              font.family: root.ff
-              font.pixelSize: Style.font.heading
-            }
+            // ================= Hourly forecast =================
+            Rectangle {
+              id: hourlyCard
+              visible: root.hourly.length > 0
+              width: parent.width
+              height: hourlyCol.implicitHeight + Style.space(20)
+              radius: Style.cornerRadius
+              color: root.cardColor
 
-            Text {
-              anchors.horizontalCenter: parent.horizontalCenter
-              visible: !!root.today
-              textFormat: Text.PlainText
-              text: root.today
-                ? root.tr("H:%1  L:%2").arg(root.tc(root.today.maxC)).arg(root.tc(root.today.minC))
-                  + (root.reportFeels ? "   ·   " + root.tr("Feels like %1").arg(root.reportFeels) : "")
-                : ""
-              color: root.dim
-              font.family: root.ff
-              font.pixelSize: Style.font.subtitle
-            }
+              Column {
+                id: hourlyCol
+                x: Style.space(12)
+                y: Style.space(10)
+                width: parent.width - Style.space(24)
+                spacing: Style.space(8)
 
-            // Fallback stats when only wttr.in data is available
-            Text {
-              anchors.horizontalCenter: parent.horizontalCenter
-              visible: !root.today && !!root.current
-              textFormat: Text.PlainText
-              text: root.current ? root.tr("Feels %1 · Wind %2 · Humidity %3").arg(root.reportFeels).arg(root.reportWind).arg(root.reportHumidity) : ""
-              color: root.dim
-              font.family: root.ff
-              font.pixelSize: Style.font.subtitle
+                Row {
+                  id: hourlyHeader
+                  spacing: Style.space(6)
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.glyph(0xF0150)
+                    color: root.dim
+                    font.family: root.ff
+                    font.pixelSize: Style.font.bodySmall
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.tr("HOURLY FORECAST")
+                    color: root.dim
+                    font.family: root.ff
+                    font.pixelSize: Style.font.caption
+                    font.letterSpacing: 1
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                }
+                Rectangle { width: parent.width; height: Style.spacing.hairline; color: root.fg; opacity: 0.12 }
+
+                ListView {
+                  id: hourlyList
+                  width: parent.width
+                  readonly property real cellWidth: Style.space(48)
+                  height: Math.round(Style.font.caption * 1.5 + Style.font.display * 1.4 + Style.font.caption * 1.5 + Style.font.body * 1.5 + Style.space(12))
+                  orientation: ListView.Horizontal
+                  clip: true
+                  boundsBehavior: Flickable.StopAtBounds
+                  spacing: 0
+                  model: root.hourly
+
+                  // Vertical mouse wheel scrolls the strip sideways.
+                  WheelHandler {
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: function(event) {
+                      var delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x
+                      var maxX = Math.max(0, hourlyList.contentWidth - hourlyList.width)
+                      hourlyList.contentX = Math.max(0, Math.min(maxX, hourlyList.contentX - delta / 2))
+                    }
+                  }
+
+                  delegate: Item {
+                    id: hourCell
+                    required property var modelData
+                    required property int index
+                    width: hourlyList.cellWidth
+                    height: hourlyList.height
+                    readonly property var sunEvent: {
+                      var start = new Date(modelData.time).getTime() - 1800000
+                      for (var i = 0; i < root.sunEvents.length; i++) {
+                        var e = root.sunEvents[i]
+                        if (e.t >= start && e.t < start + 3600000) return e
+                      }
+                      return null
+                    }
+                    // Each cell covers its hour ±30 min; markerX is where the sun event falls in it.
+                    readonly property real markerX: sunEvent ? (sunEvent.t - (new Date(modelData.time).getTime() - 1800000)) / 3600000 * width : 0
+                    readonly property bool night: sunEvent ? false : root.sunEvents.length > 0 ? root.isNightAt(new Date(modelData.time).getTime()) : Number(modelData.isDay) === 0
+
+                    // Night sits on a darker band that breaks exactly at sunrise and sunset.
+                    Rectangle {
+                      visible: hourCell.night || hourCell.sunEvent !== null
+                      color: Qt.rgba(0, 0, 0, 0.28)
+                      height: parent.height
+                      x: hourCell.sunEvent && !hourCell.sunEvent.rise ? hourCell.markerX : 0
+                      width: !hourCell.sunEvent ? parent.width
+                        : hourCell.sunEvent.rise ? hourCell.markerX : parent.width - hourCell.markerX
+                    }
+
+                  Column {
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: Style.space(6)
+                    width: parent.width
+                    spacing: Style.space(4)
+
+                    Text {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      textFormat: Text.PlainText
+                      readonly property bool midnight: index > 0 && modelData.time.slice(11, 13) === "00"
+                      // Midnight shows the day name, so the start of each day stands out.
+                      text: index === 0 ? root.tr("Now") : midnight ? root.shortDay(modelData.time.slice(0, 10), 1) : modelData.time.slice(11, 13)
+                      color: index === 0 || midnight ? root.fg : root.dim
+                      font.bold: index === 0 || midnight
+                      font.family: root.ff
+                      font.pixelSize: Style.font.caption
+                    }
+                    Text {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      textFormat: Text.PlainText
+                      text: Model.iconForOpenMeteoCode(modelData.code, Number(modelData.isDay) === 0)
+                      color: root.iconColor(modelData.code, modelData.isDay)
+                      font.family: root.ff
+                      font.pixelSize: Style.font.display
+                    }
+                    Text {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      textFormat: Text.PlainText
+                      opacity: modelData.pop !== null && modelData.pop >= 20 ? 1 : 0
+                      text: modelData.pop !== null ? Commons.I18n.formatNumber(Math.round(modelData.pop / 10) * 10) + "%" : ""
+                      color: root.rainColor
+                      font.family: root.ff
+                      font.pixelSize: Style.font.caption
+                    }
+                    Text {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      textFormat: Text.PlainText
+                      text: root.tc(modelData.tempC)
+                      color: root.fg
+                      font.family: root.ff
+                      font.pixelSize: Style.font.body
+                    }
+                  }
+
+                  // Sunrise / sunset marker at the minute it happens, measured from this hour's centre.
+                  Item {
+                    visible: hourCell.sunEvent !== null
+                    x: hourCell.markerX
+                    width: 1
+                    height: parent.height
+                    readonly property color tint: hourCell.sunEvent && hourCell.sunEvent.rise ? "#f7c948" : "#f78c38"
+
+                    Rectangle {
+                      x: 0
+                      y: 0
+                      width: 1
+                      height: parent.height - y
+                      color: parent.tint
+                      opacity: 0.6
+                    }
+                  }
+                  }
+                }
+              }
+
+              // "Midnight" / "Noon" labels in the header row, centred over their hour.
+              Repeater {
+                model: root.hourly
+                Text {
+                  required property var modelData
+                  required property int index
+                  readonly property string hh: modelData.time.slice(11, 13)
+                  readonly property bool mark: index > 0 && (hh === "00" || hh === "12")
+                  readonly property real centerX: (index + 0.5) * hourlyList.cellWidth - hourlyList.contentX
+                  visible: mark && centerX - width / 2 >= hourlyHeader.width + Style.space(12) && centerX + width / 2 <= hourlyList.width
+                  x: hourlyCol.x + hourlyList.x + centerX - width / 2
+                  y: hourlyCol.y
+                  height: hourlyHeader.height
+                  verticalAlignment: Text.AlignVCenter
+                  textFormat: Text.PlainText
+                  text: !mark ? "" : hh === "00" ? root.tr("MIDNIGHT") : root.tr("NOON")
+                  color: hh === "00" ? "#7f9cff" : "#8fd3ff"
+                  font.family: root.ff
+                  font.pixelSize: Style.font.caption
+                  font.letterSpacing: 1
+                }
+              }
+
+              // Sunrise / sunset times, in the header row above their marker lines.
+              Repeater {
+                model: root.sunEvents
+                Row {
+                  id: sunLabel
+                  required property var modelData
+                  readonly property real lineX: root.hourly.length === 0 ? -1
+                    : (modelData.t - (new Date(root.hourly[0].time).getTime() - 1800000)) / 3600000 * hourlyList.cellWidth - hourlyList.contentX
+                  readonly property color tint: modelData.rise ? "#f7c948" : "#f78c38"
+                  // Hidden once it would run into the "HOURLY FORECAST" heading or past the right edge.
+                  visible: lineX - width / 2 >= hourlyHeader.width + Style.space(12) && lineX + width / 2 <= hourlyList.width
+                  x: hourlyCol.x + hourlyList.x + lineX - width / 2
+                  y: hourlyCol.y
+                  height: hourlyHeader.height
+                  spacing: Style.space(6)
+                  Text {
+                    textFormat: Text.PlainText
+                    text: sunLabel.modelData.rise ? root.glyph(0xF059C) : root.glyph(0xF059B)
+                    color: sunLabel.tint
+                    font.family: root.ff
+                    font.pixelSize: Style.font.bodySmall
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: sunLabel.modelData.label
+                    color: sunLabel.tint
+                    font.family: root.ff
+                    font.pixelSize: Style.font.caption
+                    font.letterSpacing: 1
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                }
+              }
             }
           }
 
@@ -995,383 +1425,187 @@ Panel {
             font.italic: true
           }
 
-          // ================= Hourly forecast =================
-          Rectangle {
-            visible: root.hourly.length > 0
-            width: parent.width
-            height: hourlyCol.implicitHeight + Style.space(20)
-            radius: Style.cornerRadius
-            color: root.cardColor
-
-            Column {
-              id: hourlyCol
-              x: Style.space(12)
-              y: Style.space(10)
-              width: parent.width - Style.space(24)
-              spacing: Style.space(8)
-
-              Row {
-                spacing: Style.space(6)
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.glyph(0xF0150)
-                  color: root.dim
-                  font.family: root.ff
-                  font.pixelSize: Style.font.bodySmall
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.tr("HOURLY FORECAST")
-                  color: root.dim
-                  font.family: root.ff
-                  font.pixelSize: Style.font.caption
-                  font.letterSpacing: 1
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-              }
-              Rectangle { width: parent.width; height: Style.spacing.hairline; color: root.fg; opacity: 0.12 }
-
-              ListView {
-                id: hourlyList
-                width: parent.width
-                height: Math.round(Style.font.caption * 1.5 + Style.font.display * 1.4 + Style.font.caption * 1.5 + Style.font.body * 1.5 + Style.space(12))
-                orientation: ListView.Horizontal
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                spacing: Style.space(2)
-                model: root.hourly
-
-                // Vertical mouse wheel scrolls the strip sideways.
-                WheelHandler {
-                  acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                  onWheel: function(event) {
-                    var delta = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x
-                    var maxX = Math.max(0, hourlyList.contentWidth - hourlyList.width)
-                    hourlyList.contentX = Math.max(0, Math.min(maxX, hourlyList.contentX - delta / 2))
-                  }
-                }
-
-                delegate: Column {
-                  required property var modelData
-                  required property int index
-                  width: Style.space(46)
-                  spacing: Style.space(4)
-
-                  Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    textFormat: Text.PlainText
-                    text: index === 0 ? root.tr("Now") : modelData.time.slice(11, 13)
-                    color: index === 0 ? root.fg : root.dim
-                    font.family: root.ff
-                    font.pixelSize: Style.font.caption
-                    font.bold: index === 0
-                  }
-                  Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    textFormat: Text.PlainText
-                    text: Model.iconForOpenMeteoCode(modelData.code, Number(modelData.isDay) === 0)
-                    color: root.iconColor(modelData.code, modelData.isDay)
-                    font.family: root.ff
-                    font.pixelSize: Style.font.display
-                  }
-                  Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    textFormat: Text.PlainText
-                    opacity: modelData.pop !== null && modelData.pop >= 20 ? 1 : 0
-                    text: modelData.pop !== null ? Commons.I18n.formatNumber(Math.round(modelData.pop / 10) * 10) + "%" : ""
-                    color: root.rainColor
-                    font.family: root.ff
-                    font.pixelSize: Style.font.caption
-                  }
-                  Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    textFormat: Text.PlainText
-                    text: root.tc(modelData.tempC)
-                    color: root.fg
-                    font.family: root.ff
-                    font.pixelSize: Style.font.body
-                  }
-                }
-              }
-            }
-          }
-
-          // ================= 10-day forecast =================
-          Rectangle {
-            visible: root.daily.length > 0
-            width: parent.width
-            height: dailyCol.implicitHeight + Style.space(20)
-            radius: Style.cornerRadius
-            color: root.cardColor
-
-            Column {
-              id: dailyCol
-              x: Style.space(12)
-              y: Style.space(10)
-              width: parent.width - Style.space(24)
-              spacing: Style.space(4)
-
-              Row {
-                spacing: Style.space(6)
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.glyph(0xF00ED)
-                  color: root.dim
-                  font.family: root.ff
-                  font.pixelSize: Style.font.bodySmall
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.tr("%1-DAY FORECAST").arg(Commons.I18n.formatNumber(root.daily.length))
-                  color: root.dim
-                  font.family: root.ff
-                  font.pixelSize: Style.font.caption
-                  font.letterSpacing: 1
-                  anchors.verticalCenter: parent.verticalCenter
-                }
-              }
-
-              Repeater {
-                model: root.daily
-
-                Column {
-                  required property var modelData
-                  required property int index
-                  width: dailyCol.width
-                  spacing: Style.space(4)
-
-                  Rectangle { width: parent.width; height: Style.spacing.hairline; color: root.fg; opacity: 0.12 }
-
-                  Item {
-                    id: dayRow
-                    width: parent.width
-                    height: Math.round(Style.font.display * 1.45)
-                    readonly property real colDay: Style.space(56)
-                    readonly property real colIcon: Style.space(52)
-                    readonly property real colTemp: Style.space(40)
-
-                    Text {
-                      x: 0
-                      width: dayRow.colDay
-                      anchors.verticalCenter: parent.verticalCenter
-                      textFormat: Text.PlainText
-                      text: root.shortDay(modelData.date, index)
-                      color: root.fg
-                      font.family: root.ff
-                      font.pixelSize: Style.font.title
-                      font.bold: index === 0
-                      elide: Text.ElideRight
-                    }
-
-                    Column {
-                      x: dayRow.colDay
-                      width: dayRow.colIcon
-                      anchors.verticalCenter: parent.verticalCenter
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        textFormat: Text.PlainText
-                        text: Model.iconForOpenMeteoCode(modelData.code)
-                        color: root.iconColor(modelData.code, 1)
-                        font.family: root.ff
-                        font.pixelSize: Style.font.display
-                      }
-                      Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        visible: modelData.pop !== null && modelData.pop >= 20
-                        textFormat: Text.PlainText
-                        text: modelData.pop !== null ? Commons.I18n.formatNumber(Math.round(modelData.pop / 10) * 10) + "%" : ""
-                        color: root.rainColor
-                        font.family: root.ff
-                        font.pixelSize: Style.font.caption
-                      }
-                    }
-
-                    Text {
-                      x: dayRow.colDay + dayRow.colIcon
-                      width: dayRow.colTemp
-                      anchors.verticalCenter: parent.verticalCenter
-                      horizontalAlignment: Text.AlignRight
-                      textFormat: Text.PlainText
-                      text: root.tc(modelData.minC)
-                      color: root.dim
-                      font.family: root.ff
-                      font.pixelSize: Style.font.title
-                    }
-
-                    // Range bar
-                    Rectangle {
-                      id: track
-                      x: dayRow.colDay + dayRow.colIcon + dayRow.colTemp + Style.space(10)
-                      width: dayRow.width - x - dayRow.colTemp - Style.space(10)
-                      height: Style.space(5)
-                      radius: height / 2
-                      anchors.verticalCenter: parent.verticalCenter
-                      color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
-
-                      readonly property real span: Math.max(1, root.rangeMax - root.rangeMin)
-
-                      Rectangle {
-                        x: (modelData.minC - root.rangeMin) / track.span * track.width
-                        width: Math.max(track.height, (modelData.maxC - modelData.minC) / track.span * track.width)
-                        height: parent.height
-                        radius: parent.radius
-                        gradient: Gradient {
-                          orientation: Gradient.Horizontal
-                          GradientStop { position: 0; color: Model.tempColor(modelData.minC) }
-                          GradientStop { position: 1; color: Model.tempColor(modelData.maxC) }
-                        }
-                      }
-
-                      // Current temperature dot on today's bar
-                      Rectangle {
-                        visible: index === 0 && !!root.current && root.current.tempValueC !== undefined && root.current.tempValueC !== null
-                        width: Style.space(9)
-                        height: width
-                        radius: width / 2
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: visible ? (root.current.tempValueC - root.rangeMin) / track.span * track.width - width / 2 : 0
-                        color: "#ffffff"
-                        border.width: 2
-                        border.color: Qt.rgba(0, 0, 0, 0.45)
-                      }
-                    }
-
-                    Text {
-                      x: dayRow.width - dayRow.colTemp
-                      width: dayRow.colTemp
-                      anchors.verticalCenter: parent.verticalCenter
-                      horizontalAlignment: Text.AlignRight
-                      textFormat: Text.PlainText
-                      text: root.tc(modelData.maxC)
-                      color: root.fg
-                      font.family: root.ff
-                      font.pixelSize: Style.font.title
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          // ================= Detail tiles =================
-          Flow {
-            id: tileFlow
-            visible: root.tiles.length > 0
+          Row {
+            id: bottomRow
             width: parent.width
             spacing: Style.space(10)
 
-            Repeater {
-              model: root.tiles
+            // ================= 10-day forecast =================
+            Rectangle {
+              id: dailyCard
+              visible: root.daily.length > 0
+              width: Math.round(parent.width * 0.42)
+              height: dailyCol.implicitHeight + Style.space(20)
+              radius: Style.cornerRadius
+              color: root.cardColor
 
-              Rectangle {
-                required property var modelData
-                width: modelData.wide ? tileFlow.width : (tileFlow.width - tileFlow.spacing) / 2
-                height: tileCol.implicitHeight + Style.space(20)
-                radius: Style.cornerRadius
-                color: root.cardColor
+              Column {
+                id: dailyCol
+                x: Style.space(12)
+                y: Style.space(10)
+                width: parent.width - Style.space(24)
+                spacing: Style.space(4)
 
-                Column {
-                  id: tileCol
-                  x: Style.space(12)
-                  y: Style.space(10)
-                  width: parent.width - Style.space(24)
+                Row {
                   spacing: Style.space(6)
-
-                  Item {
-                    width: parent.width
-                    height: tileHeader.implicitHeight
-                    Row {
-                      id: tileHeader
-                      spacing: Style.space(6)
-                      Text {
-                        textFormat: Text.PlainText
-                        text: modelData.icon
-                        color: root.dim
-                        font.family: root.ff
-                        font.pixelSize: Style.font.bodySmall
-                        anchors.verticalCenter: parent.verticalCenter
-                      }
-                      Text {
-                        textFormat: Text.PlainText
-                        text: modelData.title
-                        color: root.dim
-                        font.family: root.ff
-                        font.pixelSize: Style.font.caption
-                        font.letterSpacing: 1
-                        anchors.verticalCenter: parent.verticalCenter
-                      }
-                    }
-                    // Wind direction arrow (points where the wind blows to)
-                    Text {
-                      visible: modelData.arrow !== undefined && modelData.arrow >= 0
-                      anchors.right: parent.right
-                      anchors.verticalCenter: parent.verticalCenter
-                      textFormat: Text.PlainText
-                      text: "↓"
-                      rotation: visible ? modelData.arrow : 0
-                      color: root.fg
-                      font.family: root.ff
-                      font.pixelSize: Style.font.heading
-                      font.bold: true
-                    }
-                  }
-
                   Text {
-                    width: parent.width
                     textFormat: Text.PlainText
-                    text: modelData.value
-                    color: root.fg
-                    font.family: root.ff
-                    font.pixelSize: Style.font.heading
-                    font.bold: true
-                    wrapMode: Text.WordWrap
-                  }
-
-                  // Meter for UV and air quality
-                  Item {
-                    visible: modelData.meter !== undefined
-                    width: parent.width
-                    height: Style.space(9)
-                    Rectangle {
-                      anchors.verticalCenter: parent.verticalCenter
-                      width: parent.width
-                      height: Style.space(4)
-                      radius: height / 2
-                      gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0.0; color: "#3bb54a" }
-                        GradientStop { position: 0.3; color: "#f7d038" }
-                        GradientStop { position: 0.55; color: "#f78c38" }
-                        GradientStop { position: 0.8; color: "#e5484d" }
-                        GradientStop { position: 1.0; color: "#9b5de5" }
-                      }
-                    }
-                    Rectangle {
-                      width: Style.space(9)
-                      height: width
-                      radius: width / 2
-                      anchors.verticalCenter: parent.verticalCenter
-                      x: modelData.meter !== undefined ? Math.max(0, Math.min(parent.width - width, modelData.meter * parent.width - width / 2)) : 0
-                      color: "#ffffff"
-                      border.width: 2
-                      border.color: Qt.rgba(0, 0, 0, 0.45)
-                    }
-                  }
-
-                  Text {
-                    visible: text !== ""
-                    width: parent.width
-                    textFormat: Text.PlainText
-                    text: modelData.sub || ""
+                    text: root.glyph(0xF00ED)
                     color: root.dim
                     font.family: root.ff
                     font.pixelSize: Style.font.bodySmall
-                    wrapMode: Text.WordWrap
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.tr("%1-DAY FORECAST").arg(Commons.I18n.formatNumber(root.daily.length))
+                    color: root.dim
+                    font.family: root.ff
+                    font.pixelSize: Style.font.caption
+                    font.letterSpacing: 1
+                    anchors.verticalCenter: parent.verticalCenter
+                  }
+                }
+
+                Repeater {
+                  model: root.daily
+
+                  Column {
+                    required property var modelData
+                    required property int index
+                    width: dailyCol.width
+                    spacing: Style.space(4)
+
+                    Rectangle { width: parent.width; height: Style.spacing.hairline; color: root.fg; opacity: 0.12 }
+
+                    Item {
+                      id: dayRow
+                      width: parent.width
+                      height: Math.round(Style.font.display * 1.3)
+                      readonly property real colDay: Style.space(56)
+                      readonly property real colIcon: Style.space(52)
+                      readonly property real colTemp: Style.space(40)
+
+                      Text {
+                        x: 0
+                        width: dayRow.colDay
+                        anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
+                        text: root.shortDay(modelData.date, index)
+                        color: root.fg
+                        font.family: root.ff
+                        font.pixelSize: Style.font.title
+                        font.bold: index === 0
+                        elide: Text.ElideRight
+                      }
+
+                      Column {
+                        x: dayRow.colDay
+                        width: dayRow.colIcon
+                        anchors.verticalCenter: parent.verticalCenter
+                        Text {
+                          anchors.horizontalCenter: parent.horizontalCenter
+                          textFormat: Text.PlainText
+                          text: Model.iconForOpenMeteoCode(modelData.code)
+                          color: root.iconColor(modelData.code, 1)
+                          font.family: root.ff
+                          font.pixelSize: Style.font.display
+                        }
+                        Text {
+                          anchors.horizontalCenter: parent.horizontalCenter
+                          visible: modelData.pop !== null && modelData.pop >= 20
+                          textFormat: Text.PlainText
+                          text: modelData.pop !== null ? Commons.I18n.formatNumber(Math.round(modelData.pop / 10) * 10) + "%" : ""
+                          color: root.rainColor
+                          font.family: root.ff
+                          font.pixelSize: Style.font.caption
+                        }
+                      }
+
+                      Text {
+                        x: dayRow.colDay + dayRow.colIcon
+                        width: dayRow.colTemp
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText
+                        text: root.tc(modelData.minC)
+                        color: root.dim
+                        font.family: root.ff
+                        font.pixelSize: Style.font.title
+                      }
+
+                      // Range bar
+                      Rectangle {
+                        id: track
+                        x: dayRow.colDay + dayRow.colIcon + dayRow.colTemp + Style.space(10)
+                        width: dayRow.width - x - dayRow.colTemp - Style.space(10)
+                        height: Style.space(5)
+                        radius: height / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12)
+
+                        readonly property real span: Math.max(1, root.rangeMax - root.rangeMin)
+
+                        Rectangle {
+                          x: (modelData.minC - root.rangeMin) / track.span * track.width
+                          width: Math.max(track.height, (modelData.maxC - modelData.minC) / track.span * track.width)
+                          height: parent.height
+                          radius: parent.radius
+                          gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: Model.tempColor(modelData.minC) }
+                            GradientStop { position: 1; color: Model.tempColor(modelData.maxC) }
+                          }
+                        }
+
+                        // Current temperature dot on today's bar
+                        Rectangle {
+                          visible: index === 0 && !!root.current && root.current.tempValueC !== undefined && root.current.tempValueC !== null
+                          width: Style.space(9)
+                          height: width
+                          radius: width / 2
+                          anchors.verticalCenter: parent.verticalCenter
+                          x: visible ? (root.current.tempValueC - root.rangeMin) / track.span * track.width - width / 2 : 0
+                          color: "#ffffff"
+                          border.width: 2
+                          border.color: Qt.rgba(0, 0, 0, 0.45)
+                        }
+                      }
+
+                      Text {
+                        x: dayRow.width - dayRow.colTemp
+                        width: dayRow.colTemp
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignRight
+                        textFormat: Text.PlainText
+                        text: root.tc(modelData.maxC)
+                        color: root.fg
+                        font.family: root.ff
+                        font.pixelSize: Style.font.title
+                      }
+                    }
                   }
                 }
               }
+            }
+
+            Column {
+            id: sideCol
+            width: parent.width - (dailyCard.visible ? dailyCard.width + bottomRow.spacing : 0)
+            spacing: Style.space(10)
+
+            // ================= Radar =================
+            RadarView {
+              width: parent.width
+              height: dailyCard.visible ? dailyCard.height : Style.space(400)
+              lat: root.mapLat
+              lon: root.mapLon
+              active: root.opened
+              fg: root.fg
+              dim: root.dim
+              ff: root.ff
+              title: root.tr("RADAR")
+            }
             }
           }
         }
